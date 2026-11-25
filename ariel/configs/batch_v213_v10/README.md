@@ -55,7 +55,7 @@ catalogue that `BGS_INDEX` points into carries a size that could be joined in.
 
 ## Submitting (NOT yet authorized — Alex's call)
 
-    bash slurm/batch_submit.sh configs/batch_v213_v10 4
+    bash slurm/batch_submit.sh configs/batch_v213_v10 4 --max-depth 8
 
 `batch_submit.sh` chains step4 -> step6 (1 node, 4 chains on 4 GPUs) -> step7
 -> step8 per config, skips any run whose `output/<run>/.step8_done` exists, and
@@ -73,10 +73,48 @@ Two deliberate departures from this script's own docstring example
 * **MAX_CONCURRENT 4, not 1.** Nine realizations at ~7 h each are worth
   parallelizing; 4 full GPU nodes at a time is a reasonable share.
 
-`max_depth` should stay at the default 10: the ph000 run finished in 6.8 h on a
-contended 12-core CPU with no divergences and worst finite R-hat 1.0036, so
-A100s have wide margin inside the 24 h walltime. (A step6 that overruns writes
-nothing, since `save_warmup=false`.)
+**`max_depth` must be 8, not the default 10, and the walltime must be raised.**
+The first production `step6_node` ever to run on NERSC (job 61752195, the
+fixedslope arm, 2026-11-24) **timed out at 12 h having written nothing**: its
+four chains reached only 760, 300, 270 and 180 of 2000 iterations, all still in
+warmup, and `save_warmup=false` meant the CSVs held headers and zero draws.
+
+The cause is that the GPU is *slower* than the local CPU for this model:
+
+| | gradient eval | 2000 iterations |
+|---|---|---|
+| NERSC A100 (`2color`, job 61752195) | 0.946 s | >12 h, did not finish warmup |
+| local CPU (`2color_v10`, DR2_TF_all_v11b) | 0.325 s | 6.7 h, complete |
+| local CPU (`2color_v10`, ph000 mock) | 0.550 s | 6.8 h, complete |
+
+So the earlier expectation that A100s would have "wide margin" was wrong by
+roughly 3x in the wrong direction. The likely reason is that the selection
+quadrature (Owen's T inclusion-exclusion over sinh-GL nodes, ~93% of gradient
+cost) does not vectorize onto a GPU at N=5000.
+
+`max_depth=8` is safe and is the fix. The completed local v11b run never
+exceeded **treedepth 4** post-warmup (51.2% at 3, 48.8% at 4, one draw at 2,
+across 4000 draws), so the cap is not binding on the adapted sampler at all --
+the 12 h was burned in warmup, where a still-tiny stepsize lets trajectories run
+to the cap. Dropping 10 -> 8 cuts the worst-case trajectory 1023 -> 255
+leapfrogs, a 4x reduction, without touching the sampler's converged behaviour.
+This matches the rlshift precedent in `batch_submit.sh`'s own docstring (102
+s/iter at depth 10 -> 56.8 h, versus 11.9 h at depth 8, no transition hitting
+the cap).
+
+Note also that 61752195's 12 h was a *submit-time* `-t 12:00:00`, not the 24 h
+in `step6_node.sh`'s own header; `gpu_regular` permits up to 2 days, so there is
+room. Projecting 61752195's rate with a 4x depth-8 saving gives ~8 h for its
+fastest chain and ~33 h for its slowest, so **24 h is still not comfortably
+safe and `-t 36:00:00` or more is the prudent setting** -- a step6 node's cost
+is the same either way if it finishes early, and nothing is recoverable if it
+does not.
+
+**Running this batch locally instead is worth considering**, given the 3x: the
+completed ph000 mock took 6.8 h on local CPU, so nine realizations is ~55 h
+serially but needs no queue, no walltime gamble, and no GPU binary. The NERSC
+route's advantage is parallelism across nodes, which only pays once the
+per-node walltime is actually survivable.
 
 One caveat on the exit codes: `check_rhat.py` currently returns FAIL whenever
 any zero-variance parameter yields a non-finite R-hat, which the constant
