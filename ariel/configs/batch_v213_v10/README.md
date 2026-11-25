@@ -79,18 +79,31 @@ fixedslope arm, 2026-11-24) **timed out at 12 h having written nothing**: its
 four chains reached only 760, 300, 270 and 180 of 2000 iterations, all still in
 warmup, and `save_warmup=false` meant the CSVs held headers and zero draws.
 
-The cause is that the GPU is *slower* than the local CPU for this model:
+The cause is **not** that the GPU is slow. An earlier revision of this file
+claimed a 3x GPU penalty; that compared the GPU running `2color` against the
+local CPU running `2color_v10` -- two different models -- and does not hold.
+Measured per-gradient costs, with the model named:
 
-| | gradient eval | 2000 iterations |
-|---|---|---|
-| NERSC A100 (`2color`, job 61752195) | 0.946 s | >12 h, did not finish warmup |
-| local CPU (`2color_v10`, DR2_TF_all_v11b) | 0.325 s | 6.7 h, complete |
-| local CPU (`2color_v10`, ph000 mock) | 0.550 s | 6.8 h, complete |
+| machine | model | gradient eval | note |
+|---|---|---|---|
+| NERSC A100 (job 61752195) | `2color` | 0.946 s | timed out in warmup at 12 h |
+| local CPU | `2color` | 0.87-1.20 s | measured under load average 45.6 on 12 cores |
+| local CPU | `2color_v10` | 0.325 s | the completed 6.7 h DR2_TF_all_v11b run |
+| local CPU | `2color_v10` | 0.550 s | the completed 6.8 h ph000 mock run |
 
-So the earlier expectation that A100s would have "wide margin" was wrong by
-roughly 3x in the wrong direction. The likely reason is that the selection
-quadrature (Owen's T inclusion-exclusion over sinh-GL nodes, ~93% of gradient
-cost) does not vectorize onto a GPU at N=5000.
+Same-model, the A100 and the local CPU are within ~10% of each other, and the
+local figure is inflated by heavy contention (eight foreign Stan chains from
+another project were running alongside), so on a quiet machine local is
+somewhat faster but not by anything like 3x. Treat the two as comparable.
+
+What the table actually shows is that **`2color` costs ~3x more per gradient
+than `2color_v10`** on identical data (both arms' `input.json` share md5
+`dbe7297306c69e92c75028e53ec4cdd3`). That is the opposite of the expected
+ordering -- `2color` has 13 parameters to v10's 14 and is the `slope_std_1 = 0`
+special case -- and it is unexplained. It is worth understanding before sizing
+any run of the fixedslope arm, because it means the control arm is the
+expensive one, not the cheap one. Part of the gap is contention, but not a 3x
+part of it.
 
 `max_depth=8` is safe and is the fix. The completed local v11b run never
 exceeded **treedepth 4** post-warmup (51.2% at 3, 48.8% at 4, one draw at 2,
@@ -110,11 +123,14 @@ safe and `-t 36:00:00` or more is the prudent setting** -- a step6 node's cost
 is the same either way if it finishes early, and nothing is recoverable if it
 does not.
 
-**Running this batch locally instead is worth considering**, given the 3x: the
-completed ph000 mock took 6.8 h on local CPU, so nine realizations is ~55 h
-serially but needs no queue, no walltime gamble, and no GPU binary. The NERSC
-route's advantage is parallelism across nodes, which only pays once the
-per-node walltime is actually survivable.
+**Where to run the mocks.** The mocks use `2color_v10`, the cheaper model, and
+the completed ph000 run took 6.8 h on a local CPU at 0.550 s/gradient. Nine
+realizations is therefore ~55 h serially on local -- no queue and no walltime
+gamble, but serial, and it competes with whatever else is on the machine.
+NERSC's advantage is running them in parallel across nodes, and at comparable
+per-gradient cost that is a real advantage once the walltime is set so that a
+node actually finishes. Submit ONE mock first and measure its depth-8 rate
+before committing eight nodes.
 
 One caveat on the exit codes: `check_rhat.py` currently returns FAIL whenever
 any zero-variance parameter yields a non-finite R-hat, which the constant
