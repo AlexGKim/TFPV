@@ -38,7 +38,15 @@ _INDEX_RE = re.compile(r"^(?P<base>[^\[]+)\[(?P<idx>[0-9,]+)\]$")
 
 
 def parse_summary(path):
-    """Yield (name, base, max_index, r_hat) for every parameter row."""
+    """Yield (name, base, max_index, mean, sd, r_hat) for every parameter row.
+
+    `mean` and `sd` are carried so that a non-finite R_hat can be attributed:
+    stansummary reports R_hat as nan both for a parameter that is a numeric
+    constant (R_hat is 0/0 -- benign, e.g. a fixed unit vector declared in
+    `generated quantities`) and for one that genuinely failed to mix. Only the
+    latter is a convergence problem, and the two are indistinguishable from
+    the R_hat column alone.
+    """
     rows = []
     with open(path) as fh:
         for line in fh:
@@ -49,6 +57,8 @@ def parse_summary(path):
             name = parts[0]
             try:
                 r_hat = float(parts[-1])
+                mean = float(parts[1])
+                sd = float(parts[3])
             except ValueError:
                 continue  # header or prose line
             m = _INDEX_RE.match(name)
@@ -57,7 +67,7 @@ def parse_summary(path):
                 max_idx = max(int(i) for i in m.group("idx").split(","))
             else:
                 base, max_idx = name, 1
-            rows.append((name, base, max_idx, r_hat))
+            rows.append((name, base, max_idx, mean, sd, r_hat))
     return rows
 
 
@@ -73,6 +83,10 @@ def main():
     p.add_argument("--max-dim", type=int, default=10,
                    help="an indexed parameter counts as global while its "
                         "dimension is <= this (default 10)")
+    p.add_argument("--const-tol", type=float, default=1e-10,
+                   help="treat a parameter as constant, and so exempt from "
+                        "the non-finite R-hat failure, when its StdDev is "
+                        "below this times max(1, |Mean|) (default 1e-10)")
     p.add_argument("--strict", action="store_true",
                    help="exit 1 on FAIL instead of 0")
     p.add_argument("--out", help="where to write the JSON verdict "
@@ -102,14 +116,33 @@ def main():
               file=sys.stderr)
         return 2
 
-    glob = [(n, b, i, r) for (n, b, i, r) in rows if i <= args.max_dim]
-    skipped = sorted({b for (_, b, i, _) in rows if i > args.max_dim})
+    glob = [(n, b, i, m, sd, r) for (n, b, i, m, sd, r) in rows
+            if i <= args.max_dim]
+    skipped = sorted({b for (_, b, i, _, _, _) in rows if i > args.max_dim})
 
-    bad = sorted([(n, r) for (n, _, _, r) in glob if math.isfinite(r)
+    def _is_constant(mean, sd):
+        """True when the parameter does not vary, up to floating-point noise.
+
+        stansummary prints a tiny non-zero StdDev for an exactly-constant
+        quantity (e.g. 7.8e-15 around 1/sqrt(3)), so this is a relative test
+        rather than `sd == 0`.
+        """
+        if not math.isfinite(sd):
+            return False
+        return sd <= args.const_tol * max(1.0, abs(mean) if math.isfinite(mean) else 1.0)
+
+    bad = sorted([(n, r) for (n, _, _, _, _, r) in glob if math.isfinite(r)
                   and r > args.threshold], key=lambda t: -t[1])
-    nan = sorted([n for (n, _, _, r) in glob if not math.isfinite(r)])
-    worst = max((r for (_, _, _, r) in glob if math.isfinite(r)), default=float("nan"))
-    ok = not bad and not nan
+    # A non-finite R_hat on a constant is 0/0 and carries no information about
+    # convergence; on a parameter that actually varies it means the chains did
+    # not mix and must fail the gate.
+    constant = sorted([n for (n, _, _, m, sd, r) in glob
+                       if not math.isfinite(r) and _is_constant(m, sd)])
+    degenerate = sorted([n for (n, _, _, m, sd, r) in glob
+                         if not math.isfinite(r) and not _is_constant(m, sd)])
+    worst = max((r for (_, _, _, _, _, r) in glob if math.isfinite(r)),
+                default=float("nan"))
+    ok = not bad and not degenerate
 
     verdict = {
         "pass": ok,
@@ -118,7 +151,8 @@ def main():
         "n_global_parameters": len(glob),
         "worst_r_hat": worst,
         "violations": [{"parameter": n, "r_hat": r} for n, r in bad],
-        "non_finite": nan,
+        "non_finite_degenerate": degenerate,
+        "non_finite_constant": constant,
         "skipped_high_dimension": skipped,
     }
 
@@ -133,8 +167,10 @@ def main():
           f"{len(glob)} global parameters (threshold {args.threshold})")
     for n, r in bad:
         print(f"  R_hat {r:.4f}  {n}")
-    for n in nan:
-        print(f"  R_hat non-finite  {n}")
+    for n in degenerate:
+        print(f"  R_hat non-finite (parameter varies -- chains did not mix)  {n}")
+    if constant:
+        print(f"  (ignored, constant so R_hat is 0/0: {', '.join(constant)})")
     if skipped:
         print(f"  (excluded as high-dimension: {', '.join(skipped)})")
     if out:
