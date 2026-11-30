@@ -1,7 +1,7 @@
 #!/bin/bash
 #SBATCH -A desi
 #SBATCH -C cpu
-#SBATCH -q debug
+#SBATCH -q regular
 #SBATCH -t 0:30:00
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
