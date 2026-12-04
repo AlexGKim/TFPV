@@ -25,11 +25,19 @@
 #   bash slurm/batch_submit.sh configs/batch_debug --debug
 #   bash slurm/batch_submit.sh configs/batch_rlshift 8 --max-depth 8
 #   bash slurm/batch_submit.sh configs/batch_v213_v10 1 --model 2color_v10 --metric pf
+#   bash slurm/batch_submit.sh configs/batch_v213_v10 4 --max-depth 8 --time 36:00:00
 #
 # --debug          Run tiny chains on the debug GPU queue (plumbing test only).
 # --max-depth N    NUTS max_depth for step6 (default: step6_node.sh's own 10).
 #                  Set this when a mock set needs shallower trees to fit the
 #                  24 h walltime -- see the note above the MAX_DEPTH block below.
+# --time HH:MM:SS  Walltime for step6 (default: step6_node.sh's own 24:00:00).
+#                  Raise it when a set's measured rate does not fit 24 h -- a
+#                  step6 that overruns writes NOTHING, and the node-hours cost
+#                  the same whether it finishes early or is killed, so erring
+#                  long is free and erring short loses everything. Not valid
+#                  with --debug, which sets its own 00:20:00. Any sbatch -t
+#                  spelling works; the QOS cap applies (gpu_regular: 2 days).
 # --model NAME     Stan model for steps 5e-8 (default: each config's own
 #                  "model" key, else 2color). Needs a ${NAME}_g GPU binary from
 #                  slurm/compile_gpu.sh.
@@ -46,6 +54,7 @@ CONFIG_DIR=""
 MAX_CONCURRENT=8
 DEBUG=0
 MAX_DEPTH=""   # empty = inherit step6_node.sh's default (10)
+WALLTIME=""    # empty = inherit step6_node.sh's -t header (24:00:00)
 MODEL=""       # empty = let each config's "model" key decide (slurm/_model.sh)
 METRIC=""      # "pf" = build and use a Pathfinder metric (step5e)
 
@@ -53,6 +62,7 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --debug)      DEBUG=1; shift ;;
         --max-depth)  MAX_DEPTH="$2"; shift 2 ;;
+        --time)       WALLTIME="$2"; shift 2 ;;
         --model)      MODEL="$2"; shift 2 ;;
         --metric)     METRIC="$2"; shift 2 ;;
         --*)          echo "ERROR: unknown option $1"; exit 1 ;;
@@ -108,6 +118,17 @@ COMMON_EXPORT_EXTRA=""
 [ -n "$MODEL" ]  && echo "model: $MODEL (overriding each config's \"model\" key)"
 [ -n "$METRIC" ] && echo "metric: Pathfinder (step5e inserted between step4 and step6)"
 
+# --debug fixes step6 at -t 00:20:00, so a --time alongside it is a
+# contradiction: one of the two walltimes would silently lose, decided by the
+# order of this array. Reject the pair instead of picking a winner -- a debug
+# run that quietly got 36 h, or a production run that quietly got 20 minutes
+# and wrote nothing, are both worse than an error the caller fixes at once.
+if [ "$DEBUG" = "1" ] && [ -n "$WALLTIME" ]; then
+    echo "ERROR: --debug and --time are mutually exclusive. --debug runs step6" \
+         "on the debug queue at its own -t 00:20:00; drop one of the two." >&2
+    exit 1
+fi
+
 # step6 queue/time override for debug mode (command-line overrides in-script SBATCH).
 STEP6_OVERRIDE=()
 STEP6_EXPORT_EXTRA=""
@@ -115,6 +136,14 @@ if [ "$DEBUG" = "1" ]; then
     STEP6_OVERRIDE=(-q debug -t 00:20:00)
     STEP6_EXPORT_EXTRA=",DEBUG=1"
     echo "DEBUG mode: step6 samples 15 draws at fixed stepsize (no adaptation) on the debug GPU queue."
+fi
+
+# Walltime is an sbatch flag, not something step6_node.sh reads from its
+# environment, so it belongs in STEP6_OVERRIDE rather than the --export string
+# that carries MAX_DEPTH and DEBUG.
+if [ -n "$WALLTIME" ]; then
+    STEP6_OVERRIDE+=(-t "$WALLTIME")
+    echo "step6: walltime=$WALLTIME (overriding step6_node.sh's 24:00:00)."
 fi
 
 # Sampler cost is data-dependent, and a step6 that cannot finish inside the 24 h

@@ -55,7 +55,7 @@ catalogue that `BGS_INDEX` points into carries a size that could be joined in.
 
 ## Submitting (NOT yet authorized — Alex's call)
 
-    bash slurm/batch_submit.sh configs/batch_v213_v10 4 --max-depth 8
+    bash slurm/batch_submit.sh configs/batch_v213_v10 4 --max-depth 8 --time 36:00:00
 
 `batch_submit.sh` chains step4 -> step6 (1 node, 4 chains on 4 GPUs) -> step7
 -> step8 per config, skips any run whose `output/<run>/.step8_done` exists, and
@@ -117,7 +117,8 @@ the cap).
 
 Note also that 61752195's 12 h was a *submit-time* `-t 12:00:00`, not the 24 h
 in `step6_node.sh`'s own header; `gpu_regular` permits up to 2 days, so there is
-room. Projecting 61752195's rate with a 4x depth-8 saving gives ~8 h for its
+room. `batch_submit.sh --time HH:MM:SS` sets this for a whole batch (it is
+mutually exclusive with `--debug`, which fixes its own 00:20:00). Projecting 61752195's rate with a 4x depth-8 saving gives ~8 h for its
 fastest chain and ~33 h for its slowest, so **24 h is still not comfortably
 safe and `-t 36:00:00` or more is the prudent setting** -- a step6 node's cost
 is the same either way if it finishes early, and nothing is recoverable if it
