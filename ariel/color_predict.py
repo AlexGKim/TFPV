@@ -2960,6 +2960,15 @@ def write_cov_color_xonly(run_dir, fits_path, cfg=None, model="color"):
             if 'analysis' in _hf:
                 del _hf['analysis']
             _hf.create_dataset('analysis', data=analysis_star)
+            # Row identification. combine_color_xonly.py writes sga_id (and
+            # population) when it stitches two populations together, so the
+            # two-population products carry it -- but a single-population run
+            # has no combine step and step 8 writes the delivered file itself.
+            # Without this the covariance rows cannot be matched to galaxies at
+            # all. Order is the `main` mask, identical to analysis_star's.
+            if 'sga_id' in _hf:
+                del _hf['sga_id']
+            _hf.create_dataset('sga_id', data=_sga_raw[main])
             # Record the dust slope uncertainty actually used, so downstream
             # consumers (combine_color_xonly.py) reproduce this exact value for
             # cross-population terms instead of re-deriving it and risking
@@ -3121,6 +3130,15 @@ def write_cov_color(run_dir, fits_path, cfg=None, model="color"):
             if 'analysis' in _hf:
                 del _hf['analysis']
             _hf.create_dataset('analysis', data=analysis_star)
+            # Row identification. combine_color_xonly.py writes sga_id (and
+            # population) when it stitches two populations together, so the
+            # two-population products carry it -- but a single-population run
+            # has no combine step and step 8 writes the delivered file itself.
+            # Without this the covariance rows cannot be matched to galaxies at
+            # all. Order is the `main` mask, identical to analysis_star's.
+            if 'sga_id' in _hf:
+                del _hf['sga_id']
+            _hf.create_dataset('sga_id', data=_sga_raw[main])
             # Record the dust slope uncertainty actually used, so downstream
             # consumers (combine_color_xonly.py) reproduce this exact value for
             # cross-population terms instead of re-deriving it and risking
